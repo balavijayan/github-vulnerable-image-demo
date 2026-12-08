@@ -1,0 +1,70 @@
+name: Build, scan and publish container image
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-scan-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set image name
+        shell: bash
+        run: |
+          REPO_LC="${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=ghcr.io/${REPO_LC}:demo-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build local Docker image
+        run: docker build --pull -t "$IMAGE" .
+
+      # Wiz scans the image already present in the runner's local Docker store.
+      # Configure the selected Wiz policy to BLOCK images with High/Critical CVEs.
+      - name: Download Wiz CLI
+        if: github.event_name != 'pull_request' || vars.WIZ_SCAN_ON_PR == 'true'
+        run: |
+          curl -fsSL -o wizcli https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64
+          chmod +x wizcli
+
+      - name: Scan image with Wiz CLI
+        if: github.event_name != 'pull_request' || vars.WIZ_SCAN_ON_PR == 'true'
+        env:
+          WIZ_CLIENT_ID: ${{ vars.WIZ_CLIENT_ID }}
+          WIZ_CLIENT_SECRET: ${{ secrets.WIZ_CLIENT_SECRET }}
+          WIZ_POLICY: ${{ vars.WIZ_CONTAINER_POLICY }}
+        run: |
+          if [ -z "$WIZ_CLIENT_ID" ] || [ -z "$WIZ_CLIENT_SECRET" ]; then
+            echo "Wiz credentials are not configured. Add WIZ_CLIENT_ID (variable) and WIZ_CLIENT_SECRET (secret)."
+            exit 1
+          fi
+          if [ -z "$WIZ_POLICY" ]; then
+            echo "Set the WIZ_CONTAINER_POLICY repository or organization variable to the exact Wiz policy name."
+            exit 1
+          fi
+          ./wizcli scan container-image "$IMAGE" \
+            --client-id "$WIZ_CLIENT_ID" \
+            --client-secret "$WIZ_CLIENT_SECRET" \
+            --policies "$WIZ_POLICY" \
+            --by-policy-hits=BLOCK
+
+      # Publish only after the Wiz scan succeeds. Pull requests do not publish.
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push scanned image to GHCR
+        if: github.event_name != 'pull_request'
+        run: docker push "$IMAGE"
