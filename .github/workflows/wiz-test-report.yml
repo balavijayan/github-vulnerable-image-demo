@@ -1,0 +1,49 @@
+name: wiz-test-report
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  WIZ_CLIENT_ID: ${{ secrets.WIZ_CLIENT_ID }}
+  WIZ_CLIENT_SECRET: ${{ secrets.WIZ_CLIENT_SECRET }}
+  IAC_POLICY: "Default IaC policy"        # exact name of your custom IaC policy
+  IMAGE_POLICY: "test_block"    # exact name of your custom image policy
+  IMAGE_NAME: "myapp:${{ github.sha }}"
+
+jobs:
+  wiz-iac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Wiz CLI
+        run: |
+          curl -Lo wizcli https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64
+          chmod +x wizcli
+
+      - name: Authenticate
+        run: ./wizcli auth
+
+      - name: Scan IaC with custom policy
+        run: ./wizcli scan dir . --policy "$IAC_POLICY"
+
+  wiz-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t "$IMAGE_NAME" .
+
+      - name: Download Wiz CLI
+        run: |
+          curl -Lo wizcli https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64
+          chmod +x wizcli
+
+      - name: Authenticate
+        run: ./wizcli auth
+
+      - name: Scan image with custom policy
+        run: ./wizcli scan container-image "$IMAGE_NAME" --policy "$IMAGE_POLICY"
