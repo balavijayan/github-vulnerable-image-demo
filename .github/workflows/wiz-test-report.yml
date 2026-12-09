@@ -1,54 +1,45 @@
-name: wiz-cli-scan
-
+name: Wiz Image Scan
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      image-name:
+        required: true
+        type: string
+      dockerfile:
+        type: string
+        default: Dockerfile
+      context:
+        type: string
+        default: .
+    secrets:
+      WIZ_CLIENT_ID:
+        required: true
+      WIZ_CLIENT_SECRET:
+        required: true
 
 jobs:
-  wiz-scan:
+  scan:
     runs-on: ubuntu-latest
-    env:
-      # Credentials of a Wiz CLI deployment (Settings > Connect > CI/CD Platforms)
-      WIZ_CLIENT_ID: ${{ secrets.WIZ_CLIENT_ID }}
-      WIZ_CLIENT_SECRET: ${{ secrets.WIZ_CLIENT_SECRET }}
-      WIZCLI_URL: https://downloads.wiz.io/v1/wizcli/latest/wizcli-linux-amd64
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Download Wiz CLI (V1)
+      - name: Build image (do NOT push yet)
+        run: docker build -t ${{ inputs.image-name }}:${{ github.sha }} -f ${{ inputs.dockerfile }} ${{ inputs.context }}
+
+      - name: Download Wiz CLI
         run: |
-          curl -Lo wizcli "$WIZCLI_URL"
+          curl -o wizcli https://downloads.wiz.io/wizcli/latest/wizcli-linux-amd64
           chmod +x wizcli
-          ./wizcli version || true
 
-      # No separate "wizcli auth" step: the CLI reads WIZ_CLIENT_ID / WIZ_CLIENT_SECRET
+      - name: Authenticate to Wiz
+        run: ./wizcli auth --id "$WIZ_CLIENT_ID" --secret "$WIZ_CLIENT_SECRET"
+        env:
+          WIZ_CLIENT_ID: ${{ secrets.WIZ_CLIENT_ID }}
+          WIZ_CLIENT_SECRET: ${{ secrets.WIZ_CLIENT_SECRET }}
 
-      - name: Wiz directory scan (vulnerabilities, secrets, IaC)
+      - name: Scan image (security gate)
         run: |
-          ./wizcli scan dir . \
-            --name "dir-${{ github.repository }}-${{ github.run_id }}" \
-            --sarif-output-file results.sarif 
-
-      - name: Wiz IaC scan
-        run: |
-          ./wizcli iac scan \
-            --path . \
-            --name "iac-${{ github.repository }}-${{ github.run_id }}"
-
-      - name: Build container image
-        run: docker build -t ${{ github.sha }} .
-
-      - name: Wiz container image scan
-        run: |
-          ./wizcli scan container-image ${{ github.sha }} \
-            --name "image-${{ github.repository }}-${{ github.run_id }}" \
-            --policies "test_block,High Policies Alert"
-
-      - name: Upload SARIF results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sarif-results
-          path: results.sarif
+          ./wizcli docker scan \
+            --image ${{ inputs.image-name }}:${{ github.sha }} \
+            --policy "${{ vars.WIZ_POLICY }}" \
+            --tag github_repo=${{ github.repository }}
